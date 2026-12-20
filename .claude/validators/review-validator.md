@@ -26,6 +26,7 @@ Reviewer MUST produce a structured report with all of the following.
 | ------------------------ | ---------------------------------------------------- |
 | Review Result            | Exactly `APPROVED` or `REJECTED`                     |
 | Review Basis             | Base commit and reviewed head commit of the diff     |
+| Risk Escalation          | Exactly `NONE`, `MEDIUM` or `HIGH`; a reason when not `NONE` (ADR-008 3.3) |
 | Summary                  | 2–5 sentence evaluation of the overall implementation|
 | Issues Found             | Categorized list (Critical / Major / Minor)          |
 | Architecture Compliance  | `PASS` or `FAIL` with explanation                    |
@@ -41,6 +42,8 @@ Reviewer MUST produce a structured report with all of the following.
 - Review Result is missing
 - Review Result is neither `APPROVED` nor `REJECTED`
 - Review Basis is missing or does not name both commits
+- Risk Escalation is missing, or is not `NONE`, `MEDIUM` or `HIGH`
+- Risk Escalation is `MEDIUM` or `HIGH` without a reason
 - Issues Found section is empty when result is REJECTED
 - Architecture Compliance verdict is missing
 - Test Coverage verdict is missing
@@ -124,6 +127,10 @@ APPROVED | REJECTED
 - Base commit: [commit of the base branch the diff was taken against]
 - Reviewed head commit: [commit of the feature branch that was reviewed]
 
+## Risk Escalation
+NONE | MEDIUM | HIGH
+[reason, required when not NONE]
+
 ## Summary
 [2-5 sentences]
 
@@ -170,6 +177,7 @@ Reviewer MUST NOT:
 
 - [ ] Review Result is present (`APPROVED` or `REJECTED`)
 - [ ] Review Basis names the base commit and the reviewed head commit
+- [ ] Risk Escalation is `NONE`, `MEDIUM` or `HIGH`, with a reason when not `NONE`
 - [ ] Summary is substantive (not empty)
 - [ ] Issues Found section categorized (Critical / Major / Minor)
 - [ ] Architecture Compliance verdict present with explanation

@@ -38,6 +38,13 @@ jobs:
           create_label "retry_3"       "fef2c0" "자동 수정 3회차"
           create_label "fix_failed"    "000000" "3회 초과 — 수동 개입 필요"
 
+          # Risk tier and human gate labels (ADR-008)
+          create_label "risk:low"            "0e8a16" "위험 낮음 — 문서·테스트만 변경"
+          create_label "risk:medium"         "fbca04" "위험 중간 — 제품 코드 변경, 사람이 의도·설계 확인"
+          create_label "risk:high"           "b60205" "위험 높음 — 게이트·워크플로·빌드·상태 전이, 사람이 diff 전체 확인"
+          create_label "auto-merge-eligible" "c2e0c6" "승인 + 위험 낮음 — 자동 머지 대상 (현재는 사람이 머지)"
+          create_label "needs-human"         "d876e3" "사람 차례 — 승인 또는 개입 필요"
+
           # Terminal labels
           create_label "done"          "0e8a16" "파이프라인 완료"
 

@@ -20,7 +20,7 @@ GitHub Issue 생성
       ↓
 Implementer     구현 산출물 기록 → 소스 코드 + 테스트 → POST /implementations
       ↓
-  Reviewer      테스트 / diff / 리뷰 결과 검증 → APPROVED / REJECTED → POST /reviews
+  Reviewer      테스트 / diff / 리뷰 결과 검증 → APPROVED / REJECTED + 위험 등급(LOW / MEDIUM / HIGH) → POST /reviews
       ↓
 Pull Request   검증된 변경분을 PR로 추적 → POST /pull-requests
 ```
@@ -49,6 +49,7 @@ AgentRun 도메인은 하나의 Issue 처리 과정을 `PLANNING → DESIGNING �
 - AI 결과는 항상 신뢰 가능한 것이 아니므로, 이 프로젝트는 테스트, 리뷰, Gate로 AI 산출물을 제한하는 방향의 실험 프로젝트입니다.
 - 실제 조직에 적용하려면 권한 모델, 감사 로그, 비용 제어, 실패 복구 정책, 보안 검토 기준이 추가로 필요합니다.
 - 현재 인메모리 저장 방식은 학습과 검증 편의성을 위한 선택이며, 서버 재시작 시 데이터가 유지되지 않습니다.
+- 에이전트 워크플로(Planner, Architect, Implementer, Reviewer, Failure Analyzer, Fix)는 현재 저장소에서 수동으로 비활성화되어 있습니다. 워크플로 동작은 정의와 로컬 검증(스크립트 단위 테스트, YAML 검사) 기준입니다.
 
 ---
 
@@ -88,6 +89,46 @@ Reviewer 재실행
 ```
 
 Failure Analyzer는 리뷰 결과와 diff를 분석해 `FIX-ANALYSIS-{ID}-retry{N}.md` 문서를 만들고, Fix Agent는 해당 분석 문서를 기준으로 최소 수정만 수행합니다. 재시도는 `retry_1`, `retry_2`, `retry_3` 라벨로 추적하고, 최대 3회를 초과하면 `fix_failed`로 전환해 사람의 개입을 요구합니다. 이 구조로 무한 루프와 API 비용 폭주를 막으면서 실패 복구 과정을 추적 가능하게 만들었습니다.
+
+### 3. 사람이 멈추는 지점과 PR 위험 등급
+
+에이전트 PR이 늘면 병목은 코드 생성이 아니라 사람의 리뷰와 주의력입니다. 이전에는 리뷰 결과가 APPROVED / REJECTED 둘뿐이라 문서 한 줄 수정과 워크플로 권한 변경이 같은 깊이로 다뤄졌고, Reviewer 워크플로는 APPROVED면 변경 내용과 상관없이 자동 머지를 시도했습니다(저장소 설정이 꺼져 있어 실제로는 실패). 그래서 사람이 멈추는 곳을 미리 정하고, 그 밖의 진행은 시스템이 넘기도록 바꿨습니다([ADR-008](docs/decisions/adr/ADR-008-risk-tier-and-human-gates.md)).
+
+**위험 등급은 AI가 아니라 규칙이 정합니다.** 변경 파일 경로로 등급의 하한을 정하고(`.github/scripts/classify_risk.py`), AI 리뷰어는 리포트의 `## Risk Escalation`으로 등급을 올릴 수만 있습니다. AI가 오판해도 결과는 "사람이 한 번 더 보는 것"에 그치고, 사람을 건너뛰는 방향의 오판은 규칙이 막습니다.
+
+| 등급 | 경로 (하나라도 HIGH면 HIGH, 모두 LOW면 LOW) |
+|------|---------------------------------------------|
+| HIGH | `.github/**`, 위치와 상관없이 `AGENTS.md`·`CLAUDE.md`·`CLAUDE.local.md`·`.claude/`, ADR(게이트·지시 파일은 대소문자 무시), 빌드·의존성·배포 구성(`build.gradle`, `gradle/**`, `Procfile`, `src/main/resources/**`, `services/*/pyproject.toml`·`uv.lock` 등), `src/main` 안의 `*Status.java`·`config`·`security`·`auth` 경로, 정규화할 수 없는 경로 |
+| LOW | `docs/**`(ADR 제외), `README.md`, `services/*/README.md`, `src/test/**`, `services/*/tests/**` |
+| MEDIUM | 그 밖의 모든 경로(제품 코드 등) |
+
+변경 파일 목록을 가져오지 못하거나, 비어 있거나, 파일 수가 PR의 변경 파일 수와 다르거나, 분류 스크립트가 실패하면 HIGH로 봅니다(fail-closed). 이름이 바뀐 파일은 이전 경로와 새 경로를 모두 봅니다. 다시 리뷰할 때는 이전 라벨을 첫 단계에서 지우고, 워크플로가 중간에 실패하면 `risk:high`, `needs-human`을 붙입니다.
+
+새 라벨은 이 변경이 머지된 뒤 `Setup Labels` 워크플로를 한 번 실행해 만들어야 합니다. 분류 스크립트와 Reviewer 프롬프트는 PR 쪽 코드로 실행됩니다. 그래서 분류 스크립트를 고친 PR은 자기 등급을 스스로 정할 수 있고, 경로 규칙의 HIGH(`.github/**`)는 기준 브랜치의 스크립트로 분류하기 전까지 보장되지 않습니다. 자동 머지를 켜기 전에 기준 브랜치의 스크립트로 분류하도록 바꿔야 합니다.
+
+| 리뷰 결과 | 최종 등급 | 라벨 | 사람이 할 일 |
+|-----------|-----------|------|--------------|
+| APPROVED | LOW | `risk:low`, `auto-merge-eligible` | 결과만 확인하고 머지 |
+| APPROVED | MEDIUM | `risk:medium`, `needs-human` | 의도와 설계가 TASK·DESIGN과 맞는지 확인 |
+| APPROVED | HIGH | `risk:high`, `needs-human` | diff 전체와 규칙 준수 확인 |
+| REJECTED | 모두 | `risk:*` | 없음(Self-Healing이 이어받음) |
+
+워크플로는 머지하지 않습니다. 자동 머지는 develop 브랜치 보호와 필수 체크, 에이전트 PR에서 Reviewer가 실제로 실행되는 트리거, LOW 분류 기록 검토가 갖춰진 뒤 별도 결정으로 켭니다.
+
+사람이 멈추는 지점은 네 곳으로 한정합니다. AgentRun은 이 지점에서만 `NEEDS_HUMAN`으로 멈출 수 있습니다(Issue #26).
+
+| 지점 | 언제 | GitHub 신호 |
+|------|------|-------------|
+| 의도 확인 (`INTENT_CHECK`) | TASK가 나온 뒤 | 아직 없음(Planner → Architect 자동 연결 유지) |
+| 스펙 검수 (`SPEC_REVIEW`) | DESIGN이 나온 뒤 | 아직 없음(Architect → Implementer 자동 연결 유지) |
+| 위험 높은 리뷰 (`HIGH_RISK_REVIEW`) | 승인 + MEDIUM·HIGH | `needs-human` |
+| 자동 수정 한도 초과 (`FIX_FAILED`) | Self-Healing 3회 실패 | `fix_failed` + `needs-human` |
+
+분류 규칙 테스트는 다음 명령으로 실행합니다.
+
+```bash
+python3 -m unittest discover -s .github/scripts -p 'test_*.py'
+```
 
 Failure Analyzer는 파이프라인 안에서 리뷰 반려를 분석합니다. 사람이 넣은 테스트 실행 로그를 분석하는 기능은 별도 서비스인 [Log Analyzer](#log-analyzer-pythonfastapi)입니다.
 
@@ -241,7 +282,7 @@ Spring 서비스의 API입니다. 현재 운영 배포가 없으므로 로컬에
 | GET | `/implementations` | Implementation 목록 조회 |
 | GET | `/implementations/{implId}` | Implementation 단건 조회 |
 | GET | `/implementations/by-task/{taskId}` | Task 기반 Implementation 조회 |
-| POST | `/reviews` | Review 저장 |
+| POST | `/reviews` | Review 저장 (선택: `riskLevel` LOW/MEDIUM/HIGH, `riskReasons`) |
 | GET | `/reviews` | Review 목록 조회 |
 | GET | `/reviews/{reviewId}` | Review 단건 조회 |
 | GET | `/reviews/by-impl/{implId}` | Implementation 기반 Review 조회 |
@@ -273,7 +314,7 @@ AgentRun API 입력 규칙
 | **Planner** | GitHub Issue 분석 → Task 정의 | Issue 생성 | `docs/tasks/TASK-{ID}.md` |
 | **Architect** | Task 기반 설계 → API/데이터 모델 정의 | `design` 라벨 | `docs/design/DESIGN-{ID}.md` |
 | **Implementer** | 설계 기반 변경분 작성 | `implement` 라벨 | 소스 코드 + 테스트 |
-| **Reviewer** | 코드 품질 / 아키텍처 준수 / 테스트 결과 검토 | PR 생성 | 리뷰 코멘트 |
+| **Reviewer** | 코드 품질 / 아키텍처 준수 / 테스트 결과 검토, 위험 등급 상향 판단 | PR 생성 | 리뷰 코멘트 + 위험 등급 라벨 |
 | **Failure Analyzer** | 반려 사유와 diff 분석 | `review_failed` 라벨 | `docs/fixes/FIX-ANALYSIS-{ID}-retry{N}.md` |
 | **Fix Agent** | 분석 문서 기준 최소 수정 | `fixing` 라벨 | 패치 커밋 |
 
@@ -338,7 +379,8 @@ Spring 서비스 기준입니다.
 - 서비스 계층 테스트로 산출물 저장, 중복 방지, 조회 실패, 상태 전이를 검증합니다.
 - 컨트롤러 테스트로 API 요청/응답 계약과 예외 처리를 확인합니다.
 - E2E 테스트로 Task, Design, Implementation, Review, PullRequest 흐름을 한 번에 검증합니다.
-- 현재 테스트 파일은 19개이며, AgentRun 상태 전이, 입력 검증, 동시성 회귀 테스트와 Tool Registry 조회 테스트를 포함합니다.
+- 현재 테스트 파일은 21개이며, AgentRun 상태 전이, 입력 검증, 동시성 회귀 테스트, 리뷰 위험 등급 저장 테스트와 Tool Registry 조회 테스트를 포함합니다.
+- 위험 등급 분류 스크립트는 unittest로 별도 검증합니다(`python3 -m unittest discover -s .github/scripts -p 'test_*.py'`).
 
 로그 분석 서비스는 pytest로 별도 검증합니다(74 passed). [테스트와 검증 결과](#테스트와-검증-결과)를 봅니다.
 
@@ -355,7 +397,7 @@ dev-agent/
 │   ├── planner.yml                    # Issue → TASK
 │   ├── architect.yml                  # TASK → DESIGN
 │   ├── implementer.yml                # DESIGN → 변경분 + 테스트
-│   ├── reviewer.yml                   # PR diff → 리뷰
+│   ├── reviewer.yml                   # PR diff → 리뷰 + 위험 등급 라벨
 │   ├── failure-analyzer.yml           # review_failed → 실패 분석
 │   ├── fix.yml                        # FIX-ANALYSIS → 패치
 │   └── e2e-mock.yml                   # API key 없이 파이프라인 검증

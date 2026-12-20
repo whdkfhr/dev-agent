@@ -63,6 +63,12 @@ public class GlobalExceptionHandler {
                 .body(new ErrorResponse("DUPLICATE_REVIEW", e.getMessage()));
     }
 
+    @ExceptionHandler(InvalidReviewRequestException.class)
+    public ResponseEntity<ErrorResponse> handleInvalidReviewRequest(InvalidReviewRequestException e) {
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .body(new ErrorResponse("INVALID_REVIEW_REQUEST", e.getMessage()));
+    }
+
     @ExceptionHandler(PullRequestNotFoundException.class)
     public ResponseEntity<ErrorResponse> handlePullRequestNotFound(PullRequestNotFoundException e) {
         return ResponseEntity.status(HttpStatus.NOT_FOUND)
