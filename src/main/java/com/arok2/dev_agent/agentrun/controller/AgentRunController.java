@@ -1,6 +1,7 @@
 package com.arok2.dev_agent.agentrun.controller;
 
 import com.arok2.dev_agent.agentrun.dto.AgentRunCreateRequest;
+import com.arok2.dev_agent.agentrun.dto.AgentRunHumanRequest;
 import com.arok2.dev_agent.agentrun.dto.AgentRunResponse;
 import com.arok2.dev_agent.agentrun.dto.AgentRunStatusUpdateRequest;
 import com.arok2.dev_agent.agentrun.dto.AgentStepLogCreateRequest;
@@ -37,6 +38,11 @@ public class AgentRunController {
         return ResponseEntity.ok(agentRunService.getAllAgentRuns());
     }
 
+    @GetMapping("/needs-human")
+    public ResponseEntity<List<AgentRunResponse>> getRunsWaitingForHuman() {
+        return ResponseEntity.ok(agentRunService.getRunsWaitingForHuman());
+    }
+
     @GetMapping("/{runId}")
     public ResponseEntity<AgentRunResponse> getAgentRun(@PathVariable String runId) {
         return ResponseEntity.ok(agentRunService.getAgentRun(runId));
@@ -57,5 +63,18 @@ public class AgentRunController {
     ) {
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(agentRunService.addStepLog(runId, request));
+    }
+
+    @PostMapping("/{runId}/needs-human")
+    public ResponseEntity<AgentRunResponse> requestHuman(
+            @PathVariable String runId,
+            @RequestBody AgentRunHumanRequest request
+    ) {
+        return ResponseEntity.ok(agentRunService.requestHuman(runId, request));
+    }
+
+    @PostMapping("/{runId}/resume")
+    public ResponseEntity<AgentRunResponse> resume(@PathVariable String runId) {
+        return ResponseEntity.ok(agentRunService.resume(runId));
     }
 }

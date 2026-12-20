@@ -2,7 +2,9 @@ package com.arok2.dev_agent.agentrun.service;
 
 import com.arok2.dev_agent.agentrun.domain.AgentRunStatus;
 import com.arok2.dev_agent.agentrun.domain.AgentStepStatus;
+import com.arok2.dev_agent.agentrun.domain.HumanGate;
 import com.arok2.dev_agent.agentrun.dto.AgentRunCreateRequest;
+import com.arok2.dev_agent.agentrun.dto.AgentRunHumanRequest;
 import com.arok2.dev_agent.agentrun.dto.AgentRunResponse;
 import com.arok2.dev_agent.agentrun.dto.AgentStepLogCreateRequest;
 import com.arok2.dev_agent.agentrun.dto.AgentStepLogResponse;
@@ -140,6 +142,57 @@ class AgentRunServiceConcurrencyTest {
             }
         }
         report("duplicate-advance", violations);
+        assertThat(violations).isZero();
+    }
+
+    @Test
+    @Timeout(120)
+    void 같은_실행의_사람_차례_동시_요청은_정확히_한_건만_성공() throws Exception {
+        int violations = 0;
+        for (int round = 0; round < REPETITIONS; round++) {
+            AgentRunService service = newServiceWithRun();
+            List<Outcome<AgentRunResponse>> outcomes = runConcurrently(THREADS, i ->
+                    () -> service.requestHuman(RUN_ID, new AgentRunHumanRequest(HumanGate.INTENT_CHECK, "reason-" + i)));
+
+            List<AgentRunResponse> successes = successes(outcomes);
+            boolean othersAreInvalidTransitions = failures(outcomes).stream()
+                    .allMatch(InvalidAgentRunStatusTransitionException.class::isInstance);
+            AgentRunResponse stored = service.getAgentRun(RUN_ID);
+            boolean ok = successes.size() == 1
+                    && othersAreInvalidTransitions
+                    && stored.status() == AgentRunStatus.NEEDS_HUMAN
+                    && stored.humanWait().reason().equals(successes.get(0).humanWait().reason());
+            if (!ok) {
+                violations++;
+            }
+        }
+        report("duplicate-request-human", violations);
+        assertThat(violations).isZero();
+    }
+
+    @Test
+    @Timeout(120)
+    void 사람_처리와_step_log가_겹쳐도_모두_보존() throws Exception {
+        int stepCount = THREADS - 1;
+        int violations = 0;
+        for (int round = 0; round < REPETITIONS; round++) {
+            AgentRunService service = newServiceWithRun();
+            service.requestHuman(RUN_ID, new AgentRunHumanRequest(HumanGate.INTENT_CHECK, "확인"));
+            List<Outcome<AgentRunResponse>> outcomes = runConcurrently(THREADS, i -> i == 0
+                    ? () -> service.resume(RUN_ID)
+                    : () -> service.addStepLog(RUN_ID, stepRequest("step-" + i)));
+
+            List<String> expected = IntStream.rangeClosed(1, stepCount).mapToObj(i -> "step-" + i).toList();
+            AgentRunResponse stored = service.getAgentRun(RUN_ID);
+            boolean ok = failures(outcomes).isEmpty()
+                    && stored.status() == AgentRunStatus.PLANNING
+                    && stored.humanWait() == null
+                    && hasExactlyOnce(storedStepNames(service), expected);
+            if (!ok) {
+                violations++;
+            }
+        }
+        report("resume-with-step-logs", violations);
         assertThat(violations).isZero();
     }
 

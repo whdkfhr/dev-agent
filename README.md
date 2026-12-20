@@ -27,7 +27,7 @@ Pull Request   검증된 변경분을 PR로 추적 → POST /pull-requests
 
 각 단계는 GitHub Actions와 저장소의 문서 산출물(`docs/tasks/`, `docs/design/` 등)을 중심으로 연결됩니다. 위 그림의 `POST` 호출은 연결 가능한 Spring 서버가 `SERVER_URL`로 설정된 경우에만 산출물 메타데이터를 서버의 인메모리 저장소에 등록하며, 등록에 실패해도 워크플로는 경고만 남기고 계속됩니다([GitHub Actions 설정](#github-actions-설정)). 현재 운영 중인 서버는 없으므로, API 흐름과 상태 전이는 로컬에서 Spring 서비스를 실행해 확인합니다([Deployment](#deployment)).
 
-AgentRun 도메인은 하나의 Issue 처리 과정을 `PLANNING → DESIGNING → IMPLEMENTING → TESTING → REVIEWING → PR_READY` 상태로 추적합니다.
+AgentRun 도메인은 하나의 Issue 처리 과정을 `PLANNING → DESIGNING → IMPLEMENTING → TESTING → REVIEWING → PR_READY` 상태로 추적합니다. 정해진 네 지점에서는 사람 차례(`NEEDS_HUMAN`)로 멈추고, 사람 차례인 실행만 따로 조회할 수 있습니다(ADR-008).
 상태 전이와 각 step의 입력, 출력, 사용 tool, 성공/실패, 재시도 여부는 API 호출자가 직접 기록합니다. 서버가 Agent나 tool을 실행하면서 자동으로 남기는 기록이 아닙니다. 현재 GitHub Actions 워크플로는 AgentRun API를 호출하지 않습니다. AgentRun 데이터는 인메모리에 저장되며 서버를 재시작하면 사라집니다.
 
 ---
@@ -254,13 +254,20 @@ Spring 서비스의 API입니다. 현재 운영 배포가 없으므로 로컬에
 | GET | `/agent-runs/{runId}` | AgentRun 단건 조회 |
 | POST | `/agent-runs/{runId}/advance` | AgentRun 다음 상태 전이 |
 | POST | `/agent-runs/{runId}/steps` | AgentRun step log 추가 |
+| POST | `/agent-runs/{runId}/needs-human` | AgentRun을 사람 차례로 멈춤 |
+| POST | `/agent-runs/{runId}/resume` | 사람 처리 후 멈췄던 단계로 복귀 |
+| GET | `/agent-runs/needs-human` | 사람 차례인 AgentRun만 오래 기다린 순서로 조회 |
 | GET | `/tools` | Agent Tool Registry 조회 |
 | GET | `/tools/{toolName}` | Agent Tool 단건 조회 |
 
 AgentRun API 입력 규칙
 - `POST /agent-runs`: `runId`와 `issueId`는 필수입니다. 없거나 `null`, 빈 문자열, 공백뿐이면 400 `INVALID_AGENT_RUN_REQUEST`를 반환하고 저장하지 않습니다. `issueTitle`은 선택입니다.
 - `POST /agent-runs/{runId}/steps`: `stepName`과 `toolName`은 같은 규칙으로 필수이고, `status`가 없거나 `null`이면 400 `INVALID_AGENT_RUN_REQUEST`입니다. 입력 검증이 run 존재 확인보다 먼저이므로, 존재하지 않는 run에 필수 값이 빠진 요청도 400입니다.
-- 같은 `runId`에 대한 생성, 상태 전이, step log 추가는 단일 인스턴스 안에서 원자적으로 처리됩니다.
+- `POST /agent-runs/{runId}/needs-human`: `gate`는 필수, `reason`(사람이 확인할 내용)은 위와 같은 규칙으로 필수입니다. 빠지면 400 `INVALID_AGENT_RUN_REQUEST`입니다. 현재 상태에서 그 `gate`로 멈출 수 없으면 400 `INVALID_AGENT_RUN_STATUS_TRANSITION`입니다.
+- `POST /agent-runs/{runId}/resume`: 사람 차례가 아닌 실행이면 400 `INVALID_AGENT_RUN_STATUS_TRANSITION`입니다.
+- `runId`로 `needs-human`은 쓸 수 없습니다(조회 경로와 겹침, 400 `INVALID_AGENT_RUN_REQUEST`).
+- 모든 AgentRun 응답에는 `humanWait`(gate, reason, pausedStatus, waitingSince)가 있고, 사람 차례가 아니면 `null`입니다.
+- 같은 `runId`에 대한 생성, 상태 전이, step log 추가, 사람 차례 멈춤과 복귀는 단일 인스턴스 안에서 원자적으로 처리됩니다.
 
 ---
 
@@ -281,9 +288,21 @@ AgentRun API 입력 규칙
 
 ```
 PLANNING → DESIGNING → IMPLEMENTING → TESTING → REVIEWING → PR_READY
+    ↕           ↕                        ↕          ↕
+               NEEDS_HUMAN (사람 차례, 정해진 지점에서만)
 ```
 
 AgentRun은 Issue 하나를 처리하는 전체 실행 단위입니다.
+
+사람은 아래 네 지점에서만 멈춥니다(ADR-008). 그 밖의 조합으로 멈추려 하면 거부됩니다. 사람이 처리하면(`resume`) 멈췄던 단계로 돌아가고, 다음 단계로의 진행은 기존 전이(`advance`)가 맡습니다. `NEEDS_HUMAN`인 동안에는 `advance`로 진행할 수 없습니다.
+
+| gate | 멈출 수 있는 단계 | 사람이 확인할 것 |
+|------|-------------------|------------------|
+| `INTENT_CHECK` | PLANNING | TASK가 Issue의 의도와 맞는가 |
+| `SPEC_REVIEW` | DESIGNING | DESIGN이 받아들일 만한가 |
+| `HIGH_RISK_REVIEW` | REVIEWING | 위험 등급 때문에 사람 승인이 필요한 변경 |
+| `FIX_FAILED` | TESTING, REVIEWING | Self-Healing 3회 실패의 원인 |
+
 API 호출자가 상태 전이와 각 단계의 step log(단계 이름, 사용한 tool 이름, 입력과 출력, 성공/실패, 재시도 여부)를 직접 기록합니다.
 서버는 이 기록을 보관하고 상태 순서와 입력 값을 검증할 뿐, Agent나 tool을 실행하지 않습니다.
 현재 GitHub Actions 워크플로는 AgentRun API를 호출하지 않으며, 데이터는 인메모리에 저장되어 서버를 재시작하면 사라집니다.
@@ -338,7 +357,7 @@ Spring 서비스 기준입니다.
 - 서비스 계층 테스트로 산출물 저장, 중복 방지, 조회 실패, 상태 전이를 검증합니다.
 - 컨트롤러 테스트로 API 요청/응답 계약과 예외 처리를 확인합니다.
 - E2E 테스트로 Task, Design, Implementation, Review, PullRequest 흐름을 한 번에 검증합니다.
-- 현재 테스트 파일은 19개이며, AgentRun 상태 전이, 입력 검증, 동시성 회귀 테스트와 Tool Registry 조회 테스트를 포함합니다.
+- 현재 테스트 파일은 21개이며, AgentRun 상태 전이, 사람 차례 멈춤과 복귀, 입력 검증, 동시성 회귀 테스트와 Tool Registry 조회 테스트를 포함합니다.
 
 로그 분석 서비스는 pytest로 별도 검증합니다(74 passed). [테스트와 검증 결과](#테스트와-검증-결과)를 봅니다.
 

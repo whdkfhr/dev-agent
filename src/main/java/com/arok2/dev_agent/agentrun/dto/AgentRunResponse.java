@@ -10,6 +10,7 @@ public record AgentRunResponse(
         String issueId,
         String issueTitle,
         AgentRunStatus status,
+        HumanWaitResponse humanWait,
         List<AgentStepLogResponse> stepLogs,
         Instant createdAt,
         Instant updatedAt
