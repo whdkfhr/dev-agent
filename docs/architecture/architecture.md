@@ -135,6 +135,14 @@ GitHub Label 기반 외부 상태와 별개로, API 호출자가 기록한 Agent
 PLANNING → DESIGNING → IMPLEMENTING → TESTING → REVIEWING → PR_READY
 ```
 
+직선 전이와 별개로, 사람 차례를 뜻하는 `NEEDS_HUMAN` 상태가 있습니다(ADR-008, TASK-026).
+
+- 정해진 gate와 단계의 조합에서만 들어갑니다: `INTENT_CHECK`–PLANNING, `SPEC_REVIEW`–DESIGNING, `HIGH_RISK_REVIEW`–REVIEWING, `FIX_FAILED`–TESTING 또는 REVIEWING.
+- 들어갈 때 gate, 사람이 확인할 내용, 멈춘 단계, 시작 시각을 `humanWait`에 기록합니다.
+- 사람이 처리하면(`resume`) 멈췄던 단계로 돌아가고, `humanWait`는 비워집니다. `advance`로는 `NEEDS_HUMAN`에 들어가거나 나올 수 없습니다.
+- `GET /agent-runs/needs-human`은 사람 차례인 실행만 오래 기다린 순서로 돌려줍니다.
+- 워크플로가 AgentRun API를 호출하지 않으므로, GitHub 쪽 사람 차례 신호(`needs-human` 라벨)와는 아직 연결되어 있지 않습니다.
+
 호출자는 step마다 다음 정보를 기록합니다. 기록 시각(createdAt)은 서버가 넣습니다.
 
 | Field    | 의미 |
