@@ -81,4 +81,4 @@ ADR-008은 위험 등급의 하한을 변경 경로로 결정적으로 정하고
 - 워크플로 YAML 문법 검사
 
 ## Status
-IN_REVIEW
+DONE
