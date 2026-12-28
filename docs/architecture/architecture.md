@@ -120,7 +120,38 @@ GitHub Label이 파이프라인 상태를 나타냅니다.
 | `review`    | PR 리뷰 대기        | reviewer.yml (자동) |
 | `done`      | 완료                | -                   |
 
+위험 등급과 사람 차례 라벨 (ADR-008, TASK-027). Reviewer 워크플로가 붙이며, 다시 리뷰할 때 먼저 지운다.
+
+| Label                 | 의미                                         | 다음 단계          |
+|-----------------------|----------------------------------------------|--------------------|
+| `risk:low`            | 문서·테스트만 변경                           | -                  |
+| `risk:medium`         | 제품 코드 변경                               | -                  |
+| `risk:high`           | 게이트·워크플로·빌드·상태 전이·권한 변경, 또는 분류 실패 | -       |
+| `auto-merge-eligible` | APPROVED + LOW                               | 사람이 결과만 확인하고 머지 (자동 머지는 아직 켜지 않음) |
+| `needs-human`         | APPROVED + MEDIUM·HIGH, 또는 `fix_failed`    | 사람이 확인·개입   |
+
 GitHub = 상태 저장소, Label = 상태, MD 파일 = 계약, PR = 실행 결과
+
+## Risk Tier
+
+리뷰마다 위험 등급(LOW / MEDIUM / HIGH)을 정한다. 등급과 라벨 결정은 `.github/scripts/classify_risk.py` 한 곳에만 있다.
+
+```
+PR 변경 파일 목록 (rename은 이전·새 경로 모두)
+      ↓
+경로 규칙 → path tier (하한, 결정적)          실패·빈 목록 → HIGH
+      ↓
+Reviewer 리포트의 Risk Escalation (NONE / MEDIUM / HIGH, 올리기만 가능)
+      ↓
+final = max(path tier, escalation)
+      ↓
+라벨: risk:<final> + (APPROVED면 LOW → auto-merge-eligible, 그 밖 → needs-human)
+      ↓
+POST /reviews 에 riskLevel, riskReasons 기록 (non-blocking)
+```
+
+- 워크플로는 머지하지 않는다. 자동 머지를 켜는 조건은 ADR-008 3.4에 있다.
+- 경로 규칙의 표는 ADR-008 3.2와 DESIGN-027에 있다.
 
 ## AgentRun Execution Tracking
 

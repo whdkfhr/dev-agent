@@ -9,11 +9,34 @@ permissions:
   pull-requests: write
   issues: write
 
+# One review per PR at a time. A newer commit cancels the older run, so an older result can never
+# label the PR after a newer one (ADR-008 3.2).
+concurrency:
+  group: reviewer-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   reviewer:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Clear previous risk labels
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Runs first and regardless of the API key, so a new commit never keeps the labels of
+          # an earlier review (e.g. a stale auto-merge-eligible) when a later step fails or is skipped.
+          # Only labels actually on the PR are removed, and any API error fails this step, which skips
+          # the review and lets "Fail closed to human review" mark the PR risk:high + needs-human.
+          PR_NUMBER=${{ github.event.pull_request.number }}
+          CURRENT=$(gh pr view "$PR_NUMBER" --repo "${{ github.repository }}" --json labels --jq '.labels[].name')
+          for LABEL in risk:low risk:medium risk:high auto-merge-eligible needs-human; do
+            if printf '%s\n' "$CURRENT" | grep -qxF "$LABEL"; then
+              gh pr edit "$PR_NUMBER" --repo "${{ github.repository }}" --remove-label "$LABEL"
+              echo "Removed stale label: $LABEL"
+            fi
+          done
+
       - name: Check API key
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -35,6 +58,27 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh pr diff ${{ github.event.pull_request.number }} | head -c 8000 > /tmp/pr_diff.txt
+
+      - name: Get changed files
+        if: env.has_key == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Risk tier input (ADR-008 3.2). Renamed files contribute both paths.
+          # On failure the list is empty, which classify_risk.py treats as HIGH (fail-closed).
+          # The files API returns at most 3000 files; a count mismatch also means the list is incomplete.
+          EXPECTED=${{ github.event.pull_request.changed_files }}
+          if gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
+              --paginate \
+              --jq '.[] | [.filename, (.previous_filename // "")] | @tsv' > /tmp/pr_files.tsv \
+              && [ "$(wc -l < /tmp/pr_files.tsv | tr -d ' ')" = "$EXPECTED" ]; then
+            cut -f1 /tmp/pr_files.tsv > /tmp/changed_files.txt
+            cut -f2 /tmp/pr_files.tsv | grep -v '^$' >> /tmp/changed_files.txt || true
+          else
+            echo "WARN: changed file list unavailable or incomplete (expected ${EXPECTED}). Risk falls back to HIGH."
+            : > /tmp/changed_files.txt
+          fi
+          echo "Changed paths: $(wc -l < /tmp/changed_files.txt)"
 
       - name: Resolve TASK and DESIGN from PR title
         if: env.has_key == 'true'
@@ -83,15 +127,43 @@ jobs:
               \"messages\": [{\"role\": \"user\", \"content\": $USER_MSG}]
             }" | jq -r '.content[0].text' > /tmp/review_result.txt
 
+      - name: Classify risk
+        if: env.has_key == 'true'
+        run: |
+          # Path rules set the floor; the reviewer's Risk Escalation can only raise it (ADR-008 3.2-3.3).
+          if ! python3 .github/scripts/classify_risk.py \
+              --files /tmp/changed_files.txt \
+              --review /tmp/review_result.txt > /tmp/risk.json; then
+            # Classification failed: fail closed to HIGH.
+            if grep -q "^APPROVED" /tmp/review_result.txt; then
+              RESULT="APPROVED"; LABELS='["risk:high","needs-human"]'
+            else
+              RESULT="REJECTED"; LABELS='["risk:high"]'
+            fi
+            jq -n --arg result "$RESULT" --argjson labels "$LABELS" \
+              '{final: "HIGH", path_tier: "HIGH", escalation: "NONE", result: $result,
+                reasons: ["HIGH: 위험 등급 분류 실패"], labels: $labels}' > /tmp/risk.json
+          fi
+          cat /tmp/risk.json
+          echo "RISK_FINAL=$(jq -r .final /tmp/risk.json)" >> "$GITHUB_ENV"
+
       - name: Post review comment
         if: env.has_key == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          RISK_BLOCK=$(jq -r '"## Risk Tier\n" +
+            "- Final: " + .final + "\n" +
+            "- Path tier: " + .path_tier + "\n" +
+            "- Reviewer escalation: " + .escalation + "\n" +
+            "- Reasons:\n" + (.reasons | map("  - " + .) | join("\n"))' /tmp/risk.json)
+
           gh pr comment ${{ github.event.pull_request.number }} \
             --body "## Reviewer Agent Report
 
-          $(cat /tmp/review_result.txt)"
+          $(cat /tmp/review_result.txt)
+
+          ${RISK_BLOCK}"
 
       - name: Register Review to Server
         if: env.has_key == 'true'
@@ -108,29 +180,35 @@ jobs:
               --arg taskId "TASK-${{ env.TASK_ID }}" \
               --arg status "$STATUS" \
               --argjson comments "$(echo "$REVIEW_CONTENT" | jq -R . | jq -s .)" \
-              '{reviewId: $reviewId, implId: $implId, taskId: $taskId, status: $status, comments: $comments}')" && \
+              --arg riskLevel "$(jq -r .final /tmp/risk.json)" \
+              --argjson riskReasons "$(jq .reasons /tmp/risk.json)" \
+              '{reviewId: $reviewId, implId: $implId, taskId: $taskId, status: $status, comments: $comments,
+                riskLevel: $riskLevel, riskReasons: $riskReasons}')" && \
           echo "Review registered to server" || \
           echo "WARN: Failed to register review to server (non-blocking)"
 
-      - name: Approve or Request Changes
+      - name: Apply risk labels and route
         if: env.has_key == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          PR_NUMBER=${{ github.event.pull_request.number }}
+
+          # This workflow never merges (ADR-008 3.4). A human merges every PR in this phase.
           if grep -q "^APPROVED" /tmp/review_result.txt; then
-            # Note: github-actions[bot] cannot approve its own PR.
-            # Auto-merge is used instead of approve.
-            gh pr merge ${{ github.event.pull_request.number }} \
-              --squash --auto \
-              --body "Reviewer Agent: APPROVED — auto-merged" || \
-            gh pr comment ${{ github.event.pull_request.number }} \
-              --body "Reviewer Agent: APPROVED — please merge manually."
+            if [ "$RISK_FINAL" = "LOW" ]; then
+              gh pr comment "$PR_NUMBER" \
+                --body "Reviewer Agent: APPROVED, risk LOW — auto-merge eligible. A human merges after a quick check of the result."
+            else
+              gh pr comment "$PR_NUMBER" \
+                --body "Reviewer Agent: APPROVED, risk ${RISK_FINAL} — needs-human. Human approval required before merge (MEDIUM: intent and design; HIGH: full diff and rule compliance)."
+            fi
           else
-            gh pr comment ${{ github.event.pull_request.number }} \
+            gh pr comment "$PR_NUMBER" \
               --body "Reviewer Agent: REJECTED — see review comment for details"
 
-            # Trigger Self-Healing: add review_failed label to linked issue
-            ISSUE_NUMBER=$(gh pr view ${{ github.event.pull_request.number }} \
+            # Trigger Self-Healing before labeling, so a missing risk label cannot block it.
+            ISSUE_NUMBER=$(gh pr view "$PR_NUMBER" \
               --json closingIssuesReferences \
               --jq '.closingIssuesReferences[0].number // empty')
 
@@ -139,3 +217,24 @@ jobs:
               echo "Self-Healing triggered: review_failed label added to issue #${ISSUE_NUMBER}"
             fi
           fi
+
+          # Labels need Setup Labels to have run once after this change is merged.
+          for LABEL in $(jq -r '.labels[]' /tmp/risk.json); do
+            gh pr edit "$PR_NUMBER" --add-label "$LABEL"
+          done
+
+      - name: Fail closed to human review
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Any failure leaves the PR marked for a human, never as eligible for auto-merge (ADR-008 3.2).
+          # Best effort: drop a stale auto-merge-eligible / risk:low so the labels do not contradict.
+          for LABEL in auto-merge-eligible risk:low risk:medium; do
+            gh pr edit ${{ github.event.pull_request.number }} --repo "${{ github.repository }}" \
+              --remove-label "$LABEL" 2>/dev/null || true
+          done
+          gh pr edit ${{ github.event.pull_request.number }} --repo "${{ github.repository }}" \
+            --add-label "risk:high" --add-label "needs-human" || true
+          gh pr comment ${{ github.event.pull_request.number }} --repo "${{ github.repository }}" \
+            --body "Reviewer Agent: workflow failed — risk HIGH, needs-human. Review manually." || true

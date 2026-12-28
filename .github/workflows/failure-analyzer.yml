@@ -30,12 +30,15 @@ jobs:
           if [ "$RETRY_COUNT" -ge 3 ]; then
             echo "MAX RETRY (3) reached. Stopping Self-Healing loop."
             gh issue edit ${{ github.event.issue.number }} --add-label "fix_failed"
+            # Separate call: a missing needs-human label (Setup Labels not run yet) must not block fix_failed or the comment.
+            gh issue edit ${{ github.event.issue.number }} --add-label "needs-human" || \
+              echo "WARN: could not add needs-human label. Run the Setup Labels workflow."
             gh issue comment ${{ github.event.issue.number }} \
               --body "## Self-Healing Loop Exhausted
 
             자동 수정 루프가 3회 시도 후 실패했습니다.
 
-            수동 개입이 필요합니다.
+            수동 개입이 필요합니다. 사람 차례(needs-human, ADR-008 FIX_FAILED)로 표시했습니다.
 
             - TASK: docs/tasks/TASK-$(printf '%03d' ${{ github.event.issue.number }}).md
             - Fix 분석 기록: docs/fixes/"
